@@ -12,8 +12,9 @@
 ![Swagger](https://img.shields.io/badge/Swagger-85EA2D?logo=swagger&logoColor=black&style=flat-square)
 ![Pylint](https://img.shields.io/badge/Pylint-enabled-brightgreen?style=flat-square)
 ![GitHub Actions](https://img.shields.io/badge/GitHub_Actions-2088FF?logo=githubactions&logoColor=white&style=flat-square)
+![Docker](https://img.shields.io/badge/Docker-2496ED?logo=docker&logoColor=white&style=flat-square)
 
-A Flask + SQLAlchemy + MySQL backend for a mechanic shop, with role-based JWT authentication (customer, mechanic, manager), a real service-ticket lifecycle (status, cost, and parts), a stock-aware inventory system, a Faker-driven seed script, and full interactive Swagger documentation — built on the Application Factory pattern. Built for the "Database Design and Planning with ERDs," "SQLAlchemy Relationships," "Marshmallow Schemas & CRUD Endpoints," "Application Factory Pattern," "Rate Limiting and Caching," "Token Authentication," "Advanced SQLAlchemy Queries," "Implementing Junction Tables with Additional Fields," and "API Documentation" course modules.
+A Flask + SQLAlchemy + MySQL backend for a mechanic shop, with role-based JWT authentication (customer, mechanic, manager), a real service-ticket lifecycle (status, cost, and parts), a stock-aware inventory system, a Faker-driven seed script, and full interactive Swagger documentation — built on the Application Factory pattern, and runnable locally in Docker containers alongside a PostgreSQL database. Built for the "Database Design and Planning with ERDs," "SQLAlchemy Relationships," "Marshmallow Schemas & CRUD Endpoints," "Application Factory Pattern," "Rate Limiting and Caching," "Token Authentication," "Advanced SQLAlchemy Queries," "Implementing Junction Tables with Additional Fields," and "API Documentation" course modules.
 
 **Author:** Kathy Booth (with contributions from Claude and GitHub Copilot)
 
@@ -24,6 +25,7 @@ A Flask + SQLAlchemy + MySQL backend for a mechanic shop, with role-based JWT au
 - [Changelog](#changelog)
 - [Tech Stack](#tech-stack)
 - [Getting Started](#getting-started)
+- [Run with Docker](#run-with-docker)
 - [Database Setup](#database-setup)
 - [Seed Data](#seed-data)
 - [Entity-Relationship Diagram](#entity-relationship-diagram)
@@ -45,6 +47,16 @@ A Flask + SQLAlchemy + MySQL backend for a mechanic shop, with role-based JWT au
 ---
 
 ## Changelog
+
+### 2026-12-18: Docker Setup for Local Development
+
+The API can now run in Docker containers, alongside its own PostgreSQL database, with one command. See [Run with Docker](#run-with-docker).
+
+- Added a `Dockerfile` that builds the API on the official `python:3.12-slim` image and starts it with Gunicorn (`gunicorn flask_app:app`), the same way Render runs it. Python 3.12 rather than 3.14, since it's the more widely supported version for libraries like `psycopg2`.
+- Added `docker-compose.yml`, which starts two containers together: the API, and a `postgres:16` database standing in for Neon. A health check on the database container makes the API wait until PostgreSQL is ready to accept connections, instead of starting too early and failing. A named volume keeps the database's data between restarts.
+- Added `.dockerignore`, so the local virtual environment, `.env`, Git history, and test caches are never copied into the image.
+- **Fixed a Swagger issue found while testing the container:** `swagger.yaml` hardcoded `host: "mechanic-project.onrender.com"`, so the docs served from `localhost` still sent every "Try it out" request to the live Render API, and the browser blocked it as a cross-origin (CORS) request ("Failed to fetch"). Removed `host` and `schemes` entirely: with neither set, Swagger UI sends requests to whichever server is serving the docs, so the same file now works on Render and locally without any change between them.
+- No application code changed, and both test suites are unaffected (pytest **201**, unittest **62**).
 
 ### 2026-11-23: Health Check Made Database-Free
 
@@ -232,6 +244,7 @@ This was the largest single change to the project -- a deliberate redesign that 
 | Production server          | Gunicorn                                                                                                      |
 | Hosting                    | Render (web service); Neon (serverless Postgres database)                                                     |
 | CI/CD                      | GitHub Actions -- test + lint, then a deploy job gated on them passing                                        |
+| Containers                 | Docker and Docker Compose, for running the API and a PostgreSQL database locally                              |
 
 ---
 
@@ -277,6 +290,59 @@ python run.py
 ```
 
 This creates every table defined by the models (if they don't already exist) in the real MySQL database configured above, then starts the Flask dev server.
+
+---
+
+## Run with Docker
+
+Docker runs the API in a container alongside its own PostgreSQL database, so nothing needs to be installed locally except Docker itself -- no Python virtual environment, no MySQL server. The container runs the same way it does in production: `ProductionConfig`, served by Gunicorn.
+
+### Prerequisites
+
+- [Docker Desktop](https://www.docker.com/products/docker-desktop/) (free for personal use). On Windows, it uses WSL 2, which the installer can set up.
+
+### Start the API and database
+
+From the project root:
+
+```powershell
+docker compose up --build
+```
+
+The first build takes a few minutes while Docker downloads the Python and PostgreSQL images and installs the dependencies; later builds reuse the cached layers and are much faster. The API is ready when the log shows Gunicorn's `Listening at: http://0.0.0.0:8000` line.
+
+### Create the tables (first run only)
+
+The Docker database starts empty. With the containers running, open a second terminal and run:
+
+```powershell
+docker compose exec api python -c "from flask_app import app; from app.extensions import db; app.app_context().push(); db.create_all(); print('Tables created')"
+```
+
+This runs inside the API container and creates every table from the models in the PostgreSQL container. `seed.py` was written for the local MySQL setup and hasn't been run against the Docker database, so the quickest way to get test data is to register a customer through Swagger.
+
+### Try it
+
+- Health check: [http://localhost:8000/health](http://localhost:8000/health)
+- Interactive docs: [http://localhost:8000/api/docs](http://localhost:8000/api/docs)
+
+### Stop it
+
+Press **Ctrl + C**, then:
+
+```powershell
+docker compose down
+```
+
+Data in the Docker database is kept between runs (in the `pgdata` volume). To wipe it and start fresh, use `docker compose down -v`.
+
+### What's in each file
+
+- **`Dockerfile`** -- the recipe for the API image: `python:3.12-slim`, install `requirements.txt`, copy in the code, start Gunicorn on port 8000. `requirements.txt` is copied and installed before the rest of the code, so Docker can reuse that slow step on later builds unless the dependencies actually change.
+- **`docker-compose.yml`** -- starts the `api` and `db` containers together, connects them, and makes the API wait for the database's health check to pass before starting.
+- **`.dockerignore`** -- keeps the local virtual environment, `.env`, Git history, and test caches out of the image.
+
+The database username, password, and `SECRET_KEY` in `docker-compose.yml` are local practice values only. The real production values stay in Render's dashboard and are never stored in the repo. Data created in Docker is completely separate from the live Neon database.
 
 ---
 
@@ -434,6 +500,8 @@ With the server running (`python run.py`), the full API is documented interactiv
 http://127.0.0.1:5000/api/docs
 ```
 
+When running in Docker, it's at `http://localhost:8000/api/docs` instead, and on the live deployment at [mechanic-project.onrender.com/api/docs](https://mechanic-project.onrender.com/api/docs). `swagger.yaml` deliberately sets no `host`, so each copy sends its "Try it out" requests to whichever server is showing the page (see the 2026-12-18 changelog entry).
+
 This is a Swagger UI page generated from `app/static/swagger.yaml` (OpenAPI/Swagger 2.0), covering all 31 operations across all four resources -- every request body, every response shape, and every status code the API actually returns, including the non-obvious ones (a `409` for deleting a customer with service history or a used inventory part, a `403` for a mechanic acting on a ticket they aren't assigned to, the exact `400` message `add-part` gives when a request would over-allocate a part's stock). Every documented response was verified against the real running server and real MySQL data, not just written from reading the route code.
 
 **Two separate security schemes** are defined (`customerAuth` and `mechanicAuth`), matching the two real, non-interchangeable token types this API issues -- a customer token can never open a mechanic-only route, and vice versa. To call a protected route from the Swagger UI itself:
@@ -567,6 +635,9 @@ Mechanic_project/
   .env                        # local secrets, gitignored
   .gitignore                  # also ignores *.sql database dumps
   .pylintrc
+  .dockerignore               # keeps venv/, .env, .git/, and caches out of the image
+  Dockerfile                  # builds the API image (python:3.12-slim + Gunicorn)
+  docker-compose.yml          # runs the API and a PostgreSQL container together
   requirements.txt
   config.py                   # DevelopmentConfig (MySQL) / TestingConfig (SQLite) /
                                # ProductionConfig (Neon Postgres, read from env vars)
@@ -785,13 +856,13 @@ Log in via `POST /mechanics/login` on the [live Swagger docs](https://mechanic-p
 
 ### How local development and production differ
 
-|            | Local development (`run.py`)         | Production (`flask_app.py`)                           |
-| ---------- | ------------------------------------ | ----------------------------------------------------- |
-| Config     | `DevelopmentConfig`                  | `ProductionConfig`                                    |
-| Database   | Local MySQL                          | Neon-hosted PostgreSQL                                |
-| Server     | Flask's own dev server (`app.run()`) | Gunicorn (`gunicorn flask_app:app`)                   |
-| Debug mode | On                                   | Explicitly off                                        |
-| Secrets    | `.env` file (gitignored)             | Real environment variables, set in Render's dashboard |
+|            | Local development (`run.py`)         | Local Docker (`docker compose up`)            | Production (`flask_app.py`)                           |
+| ---------- | ------------------------------------ | --------------------------------------------- | ----------------------------------------------------- |
+| Config     | `DevelopmentConfig`                  | `ProductionConfig`                            | `ProductionConfig`                                    |
+| Database   | Local MySQL                          | PostgreSQL container (`postgres:16`)          | Neon-hosted PostgreSQL                                |
+| Server     | Flask's own dev server (`app.run()`) | Gunicorn, in the API container                | Gunicorn (`gunicorn flask_app:app`)                   |
+| Debug mode | On                                   | Explicitly off                                | Explicitly off                                        |
+| Secrets    | `.env` file (gitignored)             | Local practice values in `docker-compose.yml` | Real environment variables, set in Render's dashboard |
 
 `flask_app.py` exists specifically so gunicorn has a plain `app` object to import, with no `app.run()` call -- gunicorn _is_ the server, so calling `app.run()` there as well would start a redundant second server inside the first. `run.py` is untouched and still used for all local development.
 
@@ -897,7 +968,8 @@ Two GitHub Copilot code review passes suggested improvements genuinely worth hav
 - [x] Pylint clean (`python -m pylint app tests config.py`)
 - [x] CI workflow passing on GitHub Actions
 - [x] Deployed and live on Render (served via Gunicorn), backed by a PostgreSQL database on Neon
-- [x] Swagger docs' `host`/`schemes` updated to the live domain and `https`
+- [x] Containerized with Docker: a `Dockerfile` for the API and a `docker-compose.yml` that runs it alongside a PostgreSQL database locally
+- [x] Swagger docs work on both the live domain and a local Docker run (no hardcoded `host`, so requests go to whichever server serves the docs)
 - [x] CI/CD: a `deploy` job in `ci_cd.yml`, gated with `needs: test`, triggers a real deployment only after the full test suite and lint pass; Render's own Auto-Deploy is off so this is the only path to production
 - [x] CI/CD: a `rollback` job automatically restores the last known-good deploy if `deploy` itself fails
 - [x] Monitoring: `GET /health` reports liveness for uptime monitoring without touching the database, `GET /health/db` checks real database connectivity on demand; every request is logged with a correlation ID (`X-Request-ID`) tying client, server log, and any unhandled-exception traceback together
