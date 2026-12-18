@@ -7,9 +7,9 @@ info:
     cost, and parts), stock-aware inventory, rate limiting, and
     caching. Built on Flask, SQLAlchemy, and Marshmallow.
   version: "1.0.0"
-host: "mechanic-project.onrender.com"
-schemes:
-  - "https"
+# No "host" or "schemes" here on purpose: Swagger UI then sends requests
+# to whichever server is serving these docs -- Render in production, or
+# localhost when running in Docker -- so one file works in both places.
 consumes:
   - "application/json"
 produces:

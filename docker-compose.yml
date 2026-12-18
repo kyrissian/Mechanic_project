@@ -1,0 +1,50 @@
+# docker-compose.yml for the Mechanic Shop API
+#
+# Starts two containers that work together:
+#   - db:  a PostgreSQL database, standing in for Neon
+#   - api: the Mechanic Shop API, built from the Dockerfile in this folder
+#
+# Run everything with:  docker compose up --build
+# Stop everything with: Ctrl + C, then  docker compose down
+#
+# The username, password, and secret key below are for this local
+# practice setup only. They are not the real Render or Neon values,
+# which stay in Render's dashboard and are never stored in this file.
+
+services:
+  db:
+    # Official PostgreSQL image from Docker Hub.
+    image: postgres:16
+    environment:
+      POSTGRES_USER: mechanic
+      POSTGRES_PASSWORD: mechanic_local_pw
+      POSTGRES_DB: mechanic_shop
+    volumes:
+      # Keeps the database's data when the container stops, so records
+      # you create survive a restart.
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # Lets the api container wait until the database is ready to
+      # accept connections, instead of starting too early and crashing.
+      test: ["CMD-SHELL", "pg_isready -U mechanic -d mechanic_shop"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    # Build the image from the Dockerfile in this folder.
+    build: .
+    ports:
+      # Port 8000 on your laptop connects to port 8000 in the container.
+      - "8000:8000"
+    environment:
+      # Same variable names ProductionConfig reads on Render. "db" is the
+      # database container's name, which Docker turns into its address.
+      SQLALCHEMY_DATABASE_URI: postgresql://mechanic:mechanic_local_pw@db:5432/mechanic_shop
+      SECRET_KEY: local-docker-practice-secret
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pgdata:

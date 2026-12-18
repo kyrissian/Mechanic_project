@@ -1,0 +1,19 @@
+# Files and folders Docker should NOT copy into the image.
+
+# Your local virtual environment. The container installs its own libraries,
+# and this folder holds the Windows python3.14.exe that Windows was blocking.
+venv/
+.venv/
+
+# Python cache files
+__pycache__/
+*.pyc
+
+# Secrets: never bake your .env file into an image.
+.env
+
+# Git history, test caches, and coverage reports aren't needed to run the app.
+.git/
+.pytest_cache/
+htmlcov/
+.coverage
