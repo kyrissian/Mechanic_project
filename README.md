@@ -13,8 +13,9 @@
 ![Pylint](https://img.shields.io/badge/Pylint-enabled-brightgreen?style=flat-square)
 ![GitHub Actions](https://img.shields.io/badge/GitHub_Actions-2088FF?logo=githubactions&logoColor=white&style=flat-square)
 ![Docker](https://img.shields.io/badge/Docker-2496ED?logo=docker&logoColor=white&style=flat-square)
+![Kubernetes](https://img.shields.io/badge/Kubernetes-326CE5?logo=kubernetes&logoColor=white&style=flat-square)
 
-A Flask + SQLAlchemy + MySQL backend for a mechanic shop, with role-based JWT authentication (customer, mechanic, manager), a real service-ticket lifecycle (status, cost, and parts), a stock-aware inventory system, a Faker-driven seed script, and full interactive Swagger documentation — built on the Application Factory pattern, and runnable locally in Docker containers alongside a PostgreSQL database. Built for the "Database Design and Planning with ERDs," "SQLAlchemy Relationships," "Marshmallow Schemas & CRUD Endpoints," "Application Factory Pattern," "Rate Limiting and Caching," "Token Authentication," "Advanced SQLAlchemy Queries," "Implementing Junction Tables with Additional Fields," and "API Documentation" course modules.
+A Flask + SQLAlchemy + MySQL backend for a mechanic shop, with role-based JWT authentication (customer, mechanic, manager), a real service-ticket lifecycle (status, cost, and parts), a stock-aware inventory system, a Faker-driven seed script, and full interactive Swagger documentation — built on the Application Factory pattern, and runnable locally in Docker containers or on a Kubernetes cluster alongside a PostgreSQL database. Built for the "Database Design and Planning with ERDs," "SQLAlchemy Relationships," "Marshmallow Schemas & CRUD Endpoints," "Application Factory Pattern," "Rate Limiting and Caching," "Token Authentication," "Advanced SQLAlchemy Queries," "Implementing Junction Tables with Additional Fields," and "API Documentation" course modules.
 
 **Author:** Kathy Booth (with contributions from Claude and GitHub Copilot)
 
@@ -26,6 +27,7 @@ A Flask + SQLAlchemy + MySQL backend for a mechanic shop, with role-based JWT au
 - [Tech Stack](#tech-stack)
 - [Getting Started](#getting-started)
 - [Run with Docker](#run-with-docker)
+- [Run on Kubernetes](#run-on-kubernetes)
 - [Database Setup](#database-setup)
 - [Seed Data](#seed-data)
 - [Entity-Relationship Diagram](#entity-relationship-diagram)
@@ -47,6 +49,16 @@ A Flask + SQLAlchemy + MySQL backend for a mechanic shop, with role-based JWT au
 ---
 
 ## Changelog
+
+### 2026-12-18: Kubernetes Deployment (Local Cluster)
+
+The API now also runs on a local Kubernetes cluster (Docker Desktop, kubeadm, single node), using the same image Docker Compose builds. See [Run on Kubernetes](#run-on-kubernetes).
+
+- Added a `k8s/` folder with three manifests: `secret.yaml` (local practice credentials), `db.yaml` (PostgreSQL with a PersistentVolumeClaim, a Deployment, and a Service), and `api.yaml` (the API as a 2-replica Deployment behind a LoadBalancer Service on port 8000).
+- The API's readiness and liveness probes both use `GET /health`. Because `/health` never touches the database (see 2026-11-23), a slow or restarting database can't cause Kubernetes to restart healthy API pods.
+- Verified by hand: tables created inside the cluster, a pod deleted on purpose and replaced automatically by the Deployment, and the Deployment scaled from 2 to 4 replicas and back.
+- Running more than one replica exposed a known limitation in practice: Flask-Limiter and Flask-Caching use in-memory stores, so each pod keeps its own separate rate-limit counts and cache. See [Future Extensions](#future-extensions).
+- No application code changed.
 
 ### 2026-12-18: Docker Setup for Local Development
 
@@ -245,6 +257,7 @@ This was the largest single change to the project -- a deliberate redesign that 
 | Hosting                    | Render (web service); Neon (serverless Postgres database)                                                     |
 | CI/CD                      | GitHub Actions -- test + lint, then a deploy job gated on them passing                                        |
 | Containers                 | Docker and Docker Compose, for running the API and a PostgreSQL database locally                              |
+| Orchestration              | Kubernetes (Docker Desktop's built-in cluster), with manifests in `k8s/`                                      |
 
 ---
 
@@ -343,6 +356,79 @@ Data in the Docker database is kept between runs (in the `pgdata` volume). To wi
 - **`.dockerignore`** -- keeps the local virtual environment, `.env`, Git history, and test caches out of the image.
 
 The database username, password, and `SECRET_KEY` in `docker-compose.yml` are local practice values only. The real production values stay in Render's dashboard and are never stored in the repo. Data created in Docker is completely separate from the live Neon database.
+
+---
+
+## Run on Kubernetes
+
+The same API image can also run on a local Kubernetes cluster. Kubernetes runs two copies (pods) of the API, spreads requests across them, replaces a pod automatically if it crashes or is deleted, and only sends traffic to a pod once its health check passes.
+
+### Prerequisites
+
+- Docker Desktop, with Kubernetes turned on: open the **Kubernetes** page in Docker Desktop, click **Create cluster**, and choose **kubeadm**. kubeadm can use images already built on this machine, so the API image doesn't need to be pushed to a registry first.
+- The API image built at least once with `docker compose up --build` (see [Run with Docker](#run-with-docker)). Kubernetes uses that image, `mechanic_project-api:latest`.
+- Docker Compose stopped (`docker compose down`), since both setups use port 8000.
+
+Check that the cluster is ready:
+
+```powershell
+kubectl get nodes
+```
+
+One node, `docker-desktop`, should show `Ready`.
+
+### Deploy
+
+```powershell
+kubectl apply -f k8s/
+kubectl get pods -w
+```
+
+Wait until all three pods (one `mechanic-db-...`, two `mechanic-api-...`) show `1/1` and `Running`, then press **Ctrl + C**.
+
+### Create the tables (first deploy only)
+
+```powershell
+kubectl exec deploy/mechanic-api -- python -c "from flask_app import app; from app.extensions import db; app.app_context().push(); db.create_all(); print('Tables created')"
+```
+
+This runs inside one API pod. Both pods share the same database, so it only needs to run once.
+
+### Try it
+
+- Health check: [http://localhost:8000/health](http://localhost:8000/health)
+- Interactive docs: [http://localhost:8000/api/docs](http://localhost:8000/api/docs)
+
+### Self-healing and scaling
+
+Delete one API pod on purpose (use a real name from `kubectl get pods`):
+
+```powershell
+kubectl delete pod <mechanic-api-pod-name>
+kubectl get pods
+```
+
+A new pod with a different name appears within seconds, because the Deployment always keeps 2 running. It shows `0/1` until its readiness probe passes, and the other pod keeps serving requests in the meantime.
+
+To scale up and back down:
+
+```powershell
+kubectl scale deployment mechanic-api --replicas=4
+kubectl scale deployment mechanic-api --replicas=2
+```
+
+### Stop or remove it
+
+- To pause: click **Stop** on Docker Desktop's Kubernetes page. Everything comes back when the cluster starts again.
+- To remove the app from the cluster: `kubectl delete -f k8s/`. This also deletes the database's storage claim, so its data is gone.
+
+### What's in each file
+
+- **`k8s/secret.yaml`** -- the database credentials, connection string, and `SECRET_KEY`, stored as a Kubernetes Secret so the other files reference them instead of repeating them. These are local practice values only, not the production ones.
+- **`k8s/db.yaml`** -- PostgreSQL: a PersistentVolumeClaim (1 GiB of storage that survives pod restarts), a Deployment running one `postgres:16` pod with a `pg_isready` readiness probe, and a Service that gives it the stable internal name `mechanic-db`, which the API's connection string uses.
+- **`k8s/api.yaml`** -- the API: a Deployment running 2 replicas of the local image (`imagePullPolicy: Never`, so Kubernetes uses the image on this machine rather than looking for it online), with readiness and liveness probes on `GET /health`, and a LoadBalancer Service that exposes it at `localhost:8000` and spreads requests across the pods.
+
+**Readiness vs. liveness:** the readiness probe decides whether a pod should receive traffic yet; the liveness probe decides whether a pod is stuck and should be restarted. Both use `/health`, which deliberately doesn't query the database, so a database hiccup never makes Kubernetes restart API pods that are otherwise fine.
 
 ---
 
@@ -638,6 +724,11 @@ Mechanic_project/
   .dockerignore               # keeps venv/, .env, .git/, and caches out of the image
   Dockerfile                  # builds the API image (python:3.12-slim + Gunicorn)
   docker-compose.yml          # runs the API and a PostgreSQL container together
+  k8s/                        # Kubernetes manifests (local cluster)
+    secret.yaml               # local practice credentials, as a Kubernetes Secret
+    db.yaml                   # PostgreSQL: storage claim, Deployment, Service
+    api.yaml                  # API: 2-replica Deployment with health probes,
+                              # LoadBalancer Service on port 8000
   requirements.txt
   config.py                   # DevelopmentConfig (MySQL) / TestingConfig (SQLite) /
                                # ProductionConfig (Neon Postgres, read from env vars)
@@ -940,7 +1031,7 @@ Two GitHub Copilot code review passes suggested improvements genuinely worth hav
 - **Structured audit logging** for sensitive actions -- role changes, deletions, ticket status transitions, inventory mutations -- so there's a record of who changed what and when, beyond what the database itself shows. (Distinct from the per-request logging added in the 2026-10-21 changelog entry: that logs every request/response at the transport level; this would be a second, business-level log of specifically who changed what domain data.)
 - **Enforced ticket status transitions** via a real state machine (e.g. disallowing a jump backward from `Paid` to `In Progress`), already noted above as its own item.
 - **Performance testing and indexing** for the sorting/pagination endpoints at real scale (e.g. indexes on `status`, `customer_id`, and the junction tables), since none of this project's endpoints have been load-tested.
-- **Redis-backed cache and rate-limit stores**, replacing the current in-memory ones -- necessary for correctness the moment this API runs as more than one process, since in-memory state isn't shared across processes.
+- **Redis-backed cache and rate-limit stores**, replacing the current in-memory ones -- necessary for correctness the moment this API runs as more than one process, since in-memory state isn't shared across processes. The Kubernetes setup (2 replicas) makes this concrete: each pod keeps its own rate-limit counts and cache, so a client whose requests are spread across both pods could make roughly twice the intended number of requests.
 - **Expanded test coverage**: malformed-JSON bodies, empty-body edge cases beyond the ones already covered, pagination boundary values, and negative-number cases for every numeric field (not just the ones already tested), plus asserting exact error-message text (not just status codes) on the highest-value negative tests, such as duplicate-name and not-found cases.
 - **Property-based testing** for validators (VIN format, pagination parameters, quantity ranges) to stress unusual inputs beyond the specific cases this project's tests cover.
 - **Additional security-hardening tests** around token tampering, expired tokens, and mixed token-type misuse, systematically applied across every protected route rather than the representative cases already covered.
@@ -969,6 +1060,7 @@ Two GitHub Copilot code review passes suggested improvements genuinely worth hav
 - [x] CI workflow passing on GitHub Actions
 - [x] Deployed and live on Render (served via Gunicorn), backed by a PostgreSQL database on Neon
 - [x] Containerized with Docker: a `Dockerfile` for the API and a `docker-compose.yml` that runs it alongside a PostgreSQL database locally
+- [x] Deployed to a local Kubernetes cluster (`k8s/`): 2 API replicas with readiness/liveness probes on `/health`, PostgreSQL with persistent storage, self-healing and scaling verified by hand
 - [x] Swagger docs work on both the live domain and a local Docker run (no hardcoded `host`, so requests go to whichever server serves the docs)
 - [x] CI/CD: a `deploy` job in `ci_cd.yml`, gated with `needs: test`, triggers a real deployment only after the full test suite and lint pass; Render's own Auto-Deploy is off so this is the only path to production
 - [x] CI/CD: a `rollback` job automatically restores the last known-good deploy if `deploy` itself fails

@@ -1,0 +1,62 @@
+# Mechanic Shop API on Kubernetes.
+# Deployment: runs 2 copies (pods) of the API image built by Docker Compose.
+#   imagePullPolicy: Never -> use the local image instead of downloading one.
+#   readinessProbe: only send traffic to a pod once GET /health answers.
+#   livenessProbe: restart a pod automatically if /health stops answering.
+# Service (LoadBalancer): exposes the API at http://localhost:8000 and
+#   spreads requests across both pods.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mechanic-api
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: mechanic-api
+  template:
+    metadata:
+      labels:
+        app: mechanic-api
+    spec:
+      containers:
+        - name: api
+          image: mechanic_project-api:latest
+          imagePullPolicy: Never
+          ports:
+            - containerPort: 8000
+          env:
+            - name: SQLALCHEMY_DATABASE_URI
+              valueFrom:
+                secretKeyRef:
+                  name: mechanic-secrets
+                  key: SQLALCHEMY_DATABASE_URI
+            - name: SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: mechanic-secrets
+                  key: SECRET_KEY
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 15
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mechanic-api
+spec:
+  type: LoadBalancer
+  selector:
+    app: mechanic-api
+  ports:
+    - port: 8000
+      targetPort: 8000

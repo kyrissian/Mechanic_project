@@ -1,0 +1,62 @@
+# PostgreSQL database for the Mechanic Shop API.
+# PersistentVolumeClaim: storage that survives pod restarts.
+# Deployment: keeps one Postgres pod running.
+# Service: gives the database a stable name ("mechanic-db") the API connects to.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mechanic-db-data
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mechanic-db
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mechanic-db
+  template:
+    metadata:
+      labels:
+        app: mechanic-db
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16
+          ports:
+            - containerPort: 5432
+          envFrom:
+            - secretRef:
+                name: mechanic-secrets
+          env:
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "mechanic", "-d", "mechanic_shop"]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: mechanic-db-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mechanic-db
+spec:
+  selector:
+    app: mechanic-db
+  ports:
+    - port: 5432
+      targetPort: 5432
